@@ -247,6 +247,11 @@ public static class DependencyInjection
 
         // Business logic services (wrapping Features for UI layer)
         services.AddScoped<IAccountService, AccountService>();
+
+        services.Configure<Studio2SsoOptions>(configuration.GetSection(Studio2SsoOptions.SectionName));
+        services.AddScoped<IStudio2SsoService, Studio2SsoService>();
+        services.AddHttpClient(Studio2SsoService.HttpClientName, client => client.Timeout = TimeSpan.FromSeconds(10))
+            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
         services.AddScoped<IUserService, UserService>();
         services.AddScoped<IAuditLogService, AuditLogService>();
         services.AddScoped<ICalculationRuleService, CalculationRuleService>();

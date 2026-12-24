@@ -3,7 +3,10 @@ using System.Net.Http.Headers;
 using System.Security.Claims;
 using System.Text.Json;
 using Microsoft.AspNetCore.Components.Authorization;
+using Microsoft.Extensions.Options;
 using Microsoft.JSInterop;
+using StudioB2B.Domain.Options;
+using StudioB2B.Infrastructure.Interfaces;
 
 namespace StudioB2B.Web.Services;
 
@@ -14,14 +17,32 @@ public class JwtAuthenticationStateProvider : AuthenticationStateProvider, IDisp
 {
     private const string TokenKey = "auth_token";
     private const string MasterTokenKey = "master_auth_token";
+
+    /// <summary>Пользователь сам нажал «Выйти»: не возвращать его сразу через Studio2.</summary>
+    public const string SignedOutKey = "studio2_signed_out";
+
+    public const string Studio2UserClaim = "studio2_uid";
+    public const string Studio2StampClaim = "studio2_stamp";
+
+    private static readonly TimeSpan RevalidationInterval = TimeSpan.FromMinutes(5);
     private readonly IJSRuntime _js;
     private readonly IHttpClientFactory _httpFactory;
+    private readonly IServiceProvider _services;
+    private readonly JwtOptions _jwtOptions;
     private CancellationTokenSource? _expiryCts;
+    private CancellationTokenSource? _revalidationCts;
+    private string? _revalidatedToken;
 
-    public JwtAuthenticationStateProvider(IJSRuntime js, IHttpClientFactory httpFactory)
+    public JwtAuthenticationStateProvider(
+        IJSRuntime js,
+        IHttpClientFactory httpFactory,
+        IServiceProvider services,
+        IOptions<JwtOptions> jwtOptions)
     {
         _js = js;
         _httpFactory = httpFactory;
+        _services = services;
+        _jwtOptions = jwtOptions.Value;
     }
 
     public override async Task<AuthenticationState> GetAuthenticationStateAsync()
@@ -37,6 +58,7 @@ public class JwtAuthenticationStateProvider : AuthenticationStateProvider, IDisp
                 return Anonymous();
 
             ScheduleTokenExpiry(token);
+            ScheduleRevalidation(token, principal);
             return new AuthenticationState(principal);
         }
         catch
@@ -48,14 +70,23 @@ public class JwtAuthenticationStateProvider : AuthenticationStateProvider, IDisp
     public async Task LoginAsync(string token)
     {
         await _js.InvokeVoidAsync("localStorage.setItem", TokenKey, token);
+        await _js.InvokeVoidAsync("localStorage.removeItem", SignedOutKey);
         var principal = ParseToken(token) ?? new ClaimsPrincipal(new ClaimsIdentity());
         ScheduleTokenExpiry(token);
+        ScheduleRevalidation(token, principal);
         NotifyAuthenticationStateChanged(Task.FromResult(new AuthenticationState(principal)));
     }
 
     public async Task LogoutAsync()
     {
+        await _js.InvokeVoidAsync("localStorage.setItem", SignedOutKey, "1");
+        await EndSessionAsync();
+    }
+
+    private async Task EndSessionAsync()
+    {
         CancelExpiry();
+        CancelRevalidation();
         await _js.InvokeVoidAsync("localStorage.removeItem", TokenKey);
         NotifyAuthenticationStateChanged(Task.FromResult(Anonymous()));
     }
@@ -89,8 +120,61 @@ public class JwtAuthenticationStateProvider : AuthenticationStateProvider, IDisp
         _expiryCts = null;
     }
 
+    /// <summary>
+    /// Сессия, открытая через Studio2, живёт, пока пользователя не отключили и он не сменил пароль.
+    /// </summary>
+    private void ScheduleRevalidation(string token, ClaimsPrincipal principal)
+    {
+        var studio2UserId = principal.FindFirst(Studio2UserClaim)?.Value;
+        var stamp = principal.FindFirst(Studio2StampClaim)?.Value;
+        if (studio2UserId is null || stamp is null
+            || !Guid.TryParse(principal.FindFirst(ClaimTypes.NameIdentifier)?.Value, out var userId))
+            return;
+
+        if (_revalidatedToken == token) return;
+        CancelRevalidation();
+        _revalidatedToken = token;
+        _revalidationCts = new CancellationTokenSource();
+        _ = RevalidateAsync(studio2UserId, stamp, userId, _revalidationCts.Token);
+    }
+
+    private async Task RevalidateAsync(string studio2UserId, string stamp, Guid userId, CancellationToken ct)
+    {
+        try
+        {
+            var sso = _services.GetRequiredService<IStudio2SsoService>();
+            using var timer = new PeriodicTimer(RevalidationInterval);
+            do
+            {
+                if (await sso.IsStillActiveAsync(studio2UserId, stamp, userId, ct) == false)
+                {
+                    await EndSessionAsync();
+                    return;
+                }
+            } while (await timer.WaitForNextTickAsync(ct));
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException or JSDisconnectedException)
+        {
+            // Круг закрыт или сессия завершена
+        }
+        catch (Exception ex)
+        {
+            _services.GetRequiredService<ILogger<JwtAuthenticationStateProvider>>()
+                .LogError(ex, "Studio2 session revalidation failed");
+            _revalidatedToken = null;
+        }
+    }
+
+    private void CancelRevalidation()
+    {
+        _revalidatedToken = null;
+        _revalidationCts?.Cancel();
+        _revalidationCts = null;
+    }
+
     public void Dispose()
     {
+        CancelRevalidation();
         CancelExpiry();
         GC.SuppressFinalize(this);
     }
@@ -166,11 +250,9 @@ public class JwtAuthenticationStateProvider : AuthenticationStateProvider, IDisp
             var token = await _js.InvokeAsync<string?>("localStorage.getItem", MasterTokenKey);
             if (string.IsNullOrWhiteSpace(token)) return null;
 
-            var handler = new JwtSecurityTokenHandler();
-            if (!handler.CanReadToken(token)) return null;
+            if (ParseToken(token) is null) return null;
 
-            var jwt = handler.ReadJwtToken(token);
-            if (jwt.ValidTo < DateTime.UtcNow) return null;
+            var jwt = new JwtSecurityTokenHandler().ReadJwtToken(token);
 
             var email = jwt.Claims.FirstOrDefault(c => c.Type == JwtRegisteredClaimNames.Email)?.Value ?? "";
             var firstName = jwt.Claims.FirstOrDefault(c => c.Type == JwtRegisteredClaimNames.GivenName)?.Value ?? "";
@@ -188,43 +270,6 @@ public class JwtAuthenticationStateProvider : AuthenticationStateProvider, IDisp
     private static AuthenticationState Anonymous()
         => new(new ClaimsPrincipal(new ClaimsIdentity()));
 
-    private static ClaimsPrincipal? ParseToken(string token)
-    {
-        try
-        {
-            var handler = new JwtSecurityTokenHandler();
-            if (!handler.CanReadToken(token)) return null;
-
-            var jwt = handler.ReadJwtToken(token);
-
-            // Проверяем срок действия
-            if (jwt.ValidTo < DateTime.UtcNow) return null;
-
-            // ReadJwtToken() не применяет маппинг JWT-имён ("sub", "email" и т.д.)
-            // в .NET ClaimTypes. Применяем его вручную, чтобы CurrentUserProvider
-            // мог находить ClaimTypes.NameIdentifier и ClaimTypes.Email.
-            var map = JwtSecurityTokenHandler.DefaultInboundClaimTypeMap;
-            var mappedClaims = jwt.Claims.Select(c =>
-                map.TryGetValue(c.Type, out var mapped)
-                    ? new Claim(mapped, c.Value, c.ValueType, c.Issuer)
-                    : c);
-
-            // If the token carries full_access=true, also inject a synthetic "Admin" role claim
-            // so that existing IsInRole("Admin") checks in Razor components work correctly.
-            var claimList = mappedClaims.ToList();
-            if (claimList.Any(c => c.Type == "full_access" && c.Value == "true")
-                && !claimList.Any(c => c.Type == ClaimTypes.Role && c.Value == "Admin"))
-            {
-                claimList.Add(new Claim(ClaimTypes.Role, "Admin"));
-            }
-
-            var identity = new ClaimsIdentity(claimList, "jwt");
-            return new ClaimsPrincipal(identity);
-        }
-        catch
-        {
-            return null;
-        }
-    }
+    private ClaimsPrincipal? ParseToken(string token) => JwtTokenReader.Read(token, _jwtOptions);
 }
 

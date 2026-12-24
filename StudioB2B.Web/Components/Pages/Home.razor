@@ -255,6 +255,11 @@ else
                         </RadzenText>
                     </div>
 
+                    @if (_loginStep == 1)
+                    {
+                        <StudioB2B.Web.Components.Common.Studio2LoginButton ReturnUrl="@ReturnUrl"/>
+                    }
+
                     @if (_loginError != null)
                     {
                         <RadzenAlert AlertStyle="AlertStyle.Danger" ShowIcon="true" AllowClose="false"

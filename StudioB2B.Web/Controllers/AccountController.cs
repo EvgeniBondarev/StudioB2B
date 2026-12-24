@@ -8,6 +8,7 @@ using Microsoft.IdentityModel.Tokens;
 using StudioB2B.Domain.Options;
 using StudioB2B.Infrastructure.Interfaces;
 using StudioB2B.Shared;
+using StudioB2B.Web.Services;
 
 namespace StudioB2B.Web.Controllers;
 
@@ -110,11 +111,39 @@ public class AccountController : ControllerBase
     }
 
     /// <summary>
+    /// Меняет одноразовый тикет Studio2 на JWT тенанта.
+    /// </summary>
+    [HttpPost("studio2/exchange")]
+    public async Task<IActionResult> Studio2Exchange(
+        [FromBody] Studio2ExchangeRequest request,
+        [FromServices] IStudio2SsoService sso,
+        CancellationToken ct = default)
+    {
+        if (!_tenantProvider.IsResolved || !sso.IsEnabled)
+            return NotFound();
+
+        var signIn = await sso.SignInAsync(request.Ticket, ct);
+        if (signIn.Account is null)
+            return Unauthorized(new { error = signIn.Error });
+
+        var account = signIn.Account;
+        var lifetime = Studio2SessionMinutes;
+        var token = BuildToken(account.UserId, account.Email, account.IsFullAccess, account.RoleNames,
+            [
+                new Claim(JwtAuthenticationStateProvider.Studio2UserClaim, signIn.Studio2UserId!),
+                new Claim(JwtAuthenticationStateProvider.Studio2StampClaim, signIn.SecurityStamp ?? string.Empty)
+            ], lifetime);
+
+        _logger.LogInformation("User {Email} logged in through Studio2", account.Email);
+        return Ok(new { token, expiresAt = DateTime.UtcNow.AddMinutes(lifetime) });
+    }
+
+    /// <summary>
     /// Перевыпускает JWT с актуальными ролями текущего пользователя.
     /// </summary>
     [HttpGet("refresh")]
     [Authorize]
-    public async Task<IActionResult> Refresh(CancellationToken ct = default)
+    public async Task<IActionResult> Refresh([FromServices] IStudio2SsoService sso, CancellationToken ct = default)
     {
         if (!_tenantProvider.IsResolved)
             return BadRequest(new { error = "Tenant not resolved" });
@@ -130,18 +159,41 @@ public class AccountController : ControllerBase
         if (result is null)
             return Unauthorized(new { error = "User not found or inactive" });
 
-        var token = GenerateJwtToken(result.UserId, result.Email, result.IsFullAccess, result.RoleNames);
+        // Сессия через Studio2 остаётся такой и после перевыпуска.
+        var studio2Claims = User.Claims
+            .Where(c => c.Type is JwtAuthenticationStateProvider.Studio2UserClaim or JwtAuthenticationStateProvider.Studio2StampClaim)
+            .ToList();
+
         var expiresMinutes = _jwtOptions.ExpiresMinutes;
+        if (studio2Claims.Count > 0)
+        {
+            var studio2UserId = User.FindFirstValue(JwtAuthenticationStateProvider.Studio2UserClaim);
+            var stamp = User.FindFirstValue(JwtAuthenticationStateProvider.Studio2StampClaim);
+            if (studio2UserId is null || stamp is null
+                || await sso.IsStillActiveAsync(studio2UserId, stamp, userId, ct) != true)
+                return Unauthorized(new { error = "Studio2 session is not active" });
+
+            expiresMinutes = Studio2SessionMinutes;
+        }
+
+        var token = BuildToken(result.UserId, result.Email, result.IsFullAccess, result.RoleNames,
+            studio2Claims, expiresMinutes);
 
         return Ok(new { token, expiresAt = DateTime.UtcNow.AddMinutes(expiresMinutes) });
     }
 
+    /// <summary>Сессия через Studio2 не длиннее сессии самой Studio2 (8 часов).</summary>
+    private int Studio2SessionMinutes => Math.Min(_jwtOptions.ExpiresMinutes, 8 * 60);
+
     private string GenerateJwtToken(Guid userId, string email, bool isFullAccess, IEnumerable<string> roleNames)
+        => BuildToken(userId, email, isFullAccess, roleNames, [], _jwtOptions.ExpiresMinutes);
+
+    private string BuildToken(Guid userId, string email, bool isFullAccess, IEnumerable<string> roleNames,
+        IEnumerable<Claim> extraClaims, int expiresMinutes)
     {
         var secret = _jwtOptions.Secret;
         var issuer = _jwtOptions.Issuer;
         var audience = _jwtOptions.Audience;
-        var expiresMinutes = _jwtOptions.ExpiresMinutes;
 
         var key = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(secret));
         var creds = new SigningCredentials(key, SecurityAlgorithms.HmacSha256);
@@ -159,6 +211,8 @@ public class AccountController : ControllerBase
         foreach (var role in roleNames)
             claims.Add(new Claim(ClaimTypes.Role, role));
 
+        claims.AddRange(extraClaims);
+
         var token = new JwtSecurityToken(
             issuer: issuer,
             audience: audience,
@@ -172,4 +226,6 @@ public class AccountController : ControllerBase
     public record VerifyLoginRequest(string Email, string Code);
 
     public record ResendLoginCodeRequest(string Email);
+
+    public record Studio2ExchangeRequest(string Ticket);
 }
