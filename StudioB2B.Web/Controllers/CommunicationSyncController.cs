@@ -1,12 +1,13 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using StudioB2B.Domain.Constants;
 using StudioB2B.Infrastructure.Interfaces;
 
 namespace StudioB2B.Web.Controllers;
 
 [ApiController]
 [Route("api/communication/sync")]
-[Authorize]
+[Authorize(Roles = nameof(PageEnum.ChatsView))]
 public class CommunicationSyncController : ControllerBase
 {
     private readonly ICommunicationTaskSyncService _syncService;

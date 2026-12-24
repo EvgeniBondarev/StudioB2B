@@ -33,6 +33,10 @@ services:
       Jwt__Secret: ${JWT_SECRET}
       Jwt__Issuer: StudioB2B
       Jwt__Audience: StudioB2B
+      # Вход в тенант interparts по учётной записи Studio2; без секрета выключен.
+      Studio2Sso__Url: https://studio2.mpsuper.ru
+      Studio2Sso__Tenant: interparts
+      Studio2Sso__Secret: ${STUDIO2_SSO_SECRET:-}
       Encryption__Key: ${ENCRYPTION_KEY}
       Seed__AdminEmail: ${SEED_ADMIN_EMAIL}
       Seed__AdminPassword: ${SEED_ADMIN_PASSWORD}

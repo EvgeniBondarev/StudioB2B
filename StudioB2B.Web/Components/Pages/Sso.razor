@@ -1,0 +1,98 @@
+@page "/sso"
+@using System.Net.Http.Json
+@using Microsoft.AspNetCore.WebUtilities
+@using StudioB2B.Web.Components.Common
+@using StudioB2B.Web.Services
+@inject NavigationManager Navigation
+@inject IJSRuntime JS
+@inject HttpClient Http
+@inject JwtAuthenticationStateProvider AuthStateProvider
+
+<PageTitle>Вход через Studio2</PageTitle>
+
+<div style="display: flex; justify-content: center; padding-top: 4rem;">
+    <div style="width: 100%; max-width: 440px; text-align: center;">
+        @if (_error is null)
+        {
+            <RadzenText TextStyle="TextStyle.Body1" Style="margin-bottom: 1rem;">Входим через Studio2…</RadzenText>
+            <RadzenProgressBar Mode="ProgressBarMode.Indeterminate" ShowValue="false" Style="width: 100%;"/>
+        }
+        else
+        {
+            <RadzenAlert AlertStyle="AlertStyle.Danger" ShowIcon="true" AllowClose="false">@_error</RadzenAlert>
+            <RadzenLink Path="/?local=1" Text="Войти по паролю"/>
+        }
+    </div>
+</div>
+
+@code {
+    private string? _error;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender) return;
+
+        // Тикет приходит во фрагменте адреса; сразу убираем его из строки и истории.
+        var fragment = QueryHelpers.ParseQuery(new Uri(Navigation.Uri).Fragment.TrimStart('#'));
+        await JS.InvokeVoidAsync("history.replaceState", null, "", "/sso");
+
+        var expectedState = await TakeAsync(Studio2LoginButton.StateKey);
+        var returnUrl = await TakeAsync(Studio2LoginButton.ReturnUrlKey);
+
+        if (fragment.ContainsKey("error"))
+        {
+            _error = "У вашей учётной записи Studio2 нет доступа в StudioB2B.";
+        }
+        else if (!fragment.TryGetValue("ticket", out var ticket)
+                 || !fragment.TryGetValue("state", out var state)
+                 || string.IsNullOrEmpty(expectedState)
+                 || state.ToString() != expectedState)
+        {
+            _error = "Ссылка входа не подходит этому браузеру. Начните вход заново.";
+        }
+        else
+        {
+            await ExchangeAsync(ticket.ToString(), returnUrl);
+        }
+
+        StateHasChanged();
+    }
+
+    private async Task ExchangeAsync(string ticket, string? returnUrl)
+    {
+        try
+        {
+            var response = await Http.PostAsJsonAsync("/api/auth/studio2/exchange", new { ticket });
+            var body = await response.Content.ReadFromJsonAsync<ExchangeResponse>();
+            if (response.IsSuccessStatusCode && body?.Token is not null)
+            {
+                await AuthStateProvider.LoginAsync(body.Token);
+                Navigation.NavigateTo(LocalPath(returnUrl), replace: true);
+                return;
+            }
+
+            _error = body?.Error ?? "Не удалось войти через Studio2.";
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or System.Text.Json.JsonException)
+        {
+            _error = "Не удалось войти через Studio2. Попробуйте ещё раз.";
+        }
+    }
+
+    private async Task<string?> TakeAsync(string key)
+    {
+        var value = await JS.InvokeAsync<string?>("sessionStorage.getItem", key);
+        await JS.InvokeVoidAsync("sessionStorage.removeItem", key);
+        return value;
+    }
+
+    /// <summary>Только адреса этого же приложения: чужой returnUrl превращается в главную.</summary>
+    private string LocalPath(string? returnUrl)
+    {
+        if (string.IsNullOrEmpty(returnUrl)) return "/";
+        var target = Navigation.ToAbsoluteUri(returnUrl).AbsoluteUri;
+        return target.StartsWith(Navigation.BaseUri, StringComparison.OrdinalIgnoreCase) ? target : "/";
+    }
+
+    private sealed record ExchangeResponse(string? Token, string? Error);
+}

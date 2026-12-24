@@ -61,7 +61,7 @@ public class BackupController : ControllerBase
     /// Ставит в очередь восстановление из сохранённого бэкапа.
     /// </summary>
     [HttpPost("restore/history/{historyId:guid}")]
-    [Authorize]
+    [Authorize(Roles = "Admin")]
     public async Task<IActionResult> RestoreFromHistory(
         Guid historyId,
         [FromQuery] Guid tenantId,
@@ -77,7 +77,7 @@ public class BackupController : ControllerBase
     /// загружает в MinIO и ставит в очередь восстановление.
     /// </summary>
     [HttpPost("restore/upload")]
-    [Authorize]
+    [Authorize(Roles = "Admin")]
     [DisableRequestSizeLimit]
     public async Task<IActionResult> UploadAndRestore(
         [FromQuery] Guid tenantId,

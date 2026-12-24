@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using StudioB2B.Domain.Constants;
 using StudioB2B.Infrastructure.Interfaces;
 using StudioB2B.Shared;
 
@@ -10,7 +11,7 @@ namespace StudioB2B.Web.Controllers;
 /// </summary>
 [ApiController]
 [Route("api/[controller]")]
-[Authorize]
+[Authorize(Roles = nameof(PageEnum.UsersView))]
 public class UsersController : ControllerBase
 {
     private readonly IUserService _userService;
@@ -55,6 +56,7 @@ public class UsersController : ControllerBase
     /// Создать пользователя
     /// </summary>
     [HttpPost]
+    [Authorize(Roles = nameof(FunctionEnum.UsersManage))]
     public async Task<IActionResult> CreateUser([FromBody] CreateUserDto request)
     {
         if (!_tenantProvider.IsResolved)
@@ -72,6 +74,7 @@ public class UsersController : ControllerBase
     /// Обновить пользователя
     /// </summary>
     [HttpPut("{id:guid}")]
+    [Authorize(Roles = nameof(FunctionEnum.UsersManage))]
     public async Task<IActionResult> UpdateUser(Guid id, [FromBody] UpdateUserDto request)
     {
         if (!_tenantProvider.IsResolved)
@@ -88,6 +91,7 @@ public class UsersController : ControllerBase
     /// Удалить пользователя
     /// </summary>
     [HttpDelete("{id:guid}")]
+    [Authorize(Roles = nameof(FunctionEnum.UsersManage))]
     public async Task<IActionResult> DeleteUser(Guid id)
     {
         if (!_tenantProvider.IsResolved)

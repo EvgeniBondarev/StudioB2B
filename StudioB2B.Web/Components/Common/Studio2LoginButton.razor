@@ -1,0 +1,50 @@
+@using System.Security.Cryptography
+@using StudioB2B.Infrastructure.Interfaces
+@using StudioB2B.Web.Services
+@inject IStudio2SsoService Sso
+@inject NavigationManager Navigation
+@inject IJSRuntime JS
+
+@if (Sso.IsEnabled)
+{
+    <RadzenButton Text="Войти через Studio2"
+                  Icon="login"
+                  ButtonStyle="ButtonStyle.Primary"
+                  Style="width: 100%; justify-content: center; margin-bottom: 1.25rem;"
+                  IsBusy="@_redirecting"
+                  Click="StartAsync"/>
+}
+
+@code {
+    public const string StateKey = "studio2_sso_state";
+    public const string ReturnUrlKey = "studio2_sso_return";
+
+    [Parameter] public string? ReturnUrl { get; set; }
+
+    private bool _redirecting;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender || !Sso.IsEnabled) return;
+
+        // ?local=1 открывает вход по паролю, например когда Studio2 недоступна.
+        var query = new Uri(Navigation.Uri).Query;
+        if (query.Contains("local=1", StringComparison.Ordinal)) return;
+
+        if (await JS.InvokeAsync<string?>("localStorage.getItem", JwtAuthenticationStateProvider.SignedOutKey) is not null)
+            return;
+
+        await StartAsync();
+    }
+
+    private async Task StartAsync()
+    {
+        _redirecting = true;
+        StateHasChanged();
+
+        var state = Convert.ToHexString(RandomNumberGenerator.GetBytes(16));
+        await JS.InvokeVoidAsync("sessionStorage.setItem", StateKey, state);
+        await JS.InvokeVoidAsync("sessionStorage.setItem", ReturnUrlKey, ReturnUrl ?? "/");
+        Navigation.NavigateTo(Sso.StartUrl(state), forceLoad: true);
+    }
+}

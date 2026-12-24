@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using StudioB2B.Domain.Constants;
 using StudioB2B.Infrastructure.Interfaces;
 using StudioB2B.Shared;
 
@@ -7,7 +8,7 @@ namespace StudioB2B.Web.Controllers;
 
 [ApiController]
 [Route("api/[controller]")]
-[Authorize]
+[Authorize(Roles = nameof(PageEnum.MarketplaceClientsView))]
 public class MarketplaceClientsController : ControllerBase
 {
     private readonly IMarketplaceClientService _marketplaceClientService;
@@ -43,6 +44,7 @@ public class MarketplaceClientsController : ControllerBase
     }
 
     [HttpPost]
+    [Authorize(Roles = nameof(FunctionEnum.MarketplaceClientsManage))]
     public async Task<IActionResult> Create(CreateMarketplaceClientDto req)
     {
         if (!_tenantProvider.IsResolved)
@@ -53,6 +55,7 @@ public class MarketplaceClientsController : ControllerBase
     }
 
     [HttpPut("{id:guid}")]
+    [Authorize(Roles = nameof(FunctionEnum.MarketplaceClientsManage))]
     public async Task<IActionResult> Update(Guid id, UpdateMarketplaceClientDto req)
     {
         if (!_tenantProvider.IsResolved)
@@ -65,6 +68,7 @@ public class MarketplaceClientsController : ControllerBase
     }
 
     [HttpDelete("{id:guid}")]
+    [Authorize(Roles = nameof(FunctionEnum.MarketplaceClientsManage))]
     public async Task<IActionResult> Delete(Guid id)
     {
         if (!_tenantProvider.IsResolved)
